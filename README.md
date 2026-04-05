@@ -1,43 +1,107 @@
-# Astro Starter Kit: Minimal
+# Restaurant Table Reservation System (Next.js)
 
-```sh
-npm create astro@latest -- --template minimal
-```
+A full-stack reservation system built with Next.js App Router, SQLite, Tailwind CSS, and Razorpay.
 
-> 🧑‍🚀 **Seasoned astronaut?** Delete this file. Have fun!
+## Prerequisites
 
-## 🚀 Project Structure
+- Node.js `>=22.12.0`
+- npm
 
-Inside of your Astro project, you'll see the following folders and files:
+## Features
 
-```text
-/
-├── public/
-├── src/
-│   └── pages/
-│       └── index.astro
-└── package.json
-```
+- Customer reservation form with automatic table assignment
+- Reservation conflict handling by configurable time window
+- Razorpay security charge flow (order creation, checkout verification, webhook verification)
+- Admin authentication with signed HTTP-only cookie sessions
+- Admin dashboard with live stats
+- Section CRUD, table CRUD, QR generation, reservation status management
 
-Astro looks for `.astro` or `.md` files in the `src/pages/` directory. Each page is exposed as a route based on its file name.
+## Tech Stack
 
-There's nothing special about `src/components/`, but that's where we like to put any Astro/React/Vue/Svelte/Preact components.
+- Next.js (App Router)
+- SQLite via `better-sqlite3`
+- Tailwind CSS v4
+- Razorpay APIs
 
-Any static assets, like images, can be placed in the `public/` directory.
+## Environment Variables
 
-## 🧞 Commands
+Create a `.env` file in the project root.
 
-All commands are run from the root of the project, from a terminal:
+You can copy values from `.env.example` and update secrets for your environment.
 
-| Command                   | Action                                           |
-| :------------------------ | :----------------------------------------------- |
-| `npm install`             | Installs dependencies                            |
-| `npm run dev`             | Starts local dev server at `localhost:4321`      |
-| `npm run build`           | Build your production site to `./dist/`          |
-| `npm run preview`         | Preview your build locally, before deploying     |
-| `npm run astro ...`       | Run CLI commands like `astro add`, `astro check` |
-| `npm run astro -- --help` | Get help using the Astro CLI                     |
+Required:
 
-## 👀 Want to learn more?
+- `RAZORPAY_KEY_ID`
+- `RAZORPAY_SECRET`
+- `RAZORPAY_WEBHOOK_SECRET`
 
-Feel free to check [our documentation](https://docs.astro.build) or jump into our [Discord server](https://astro.build/chat).
+Optional:
+
+- `SESSION_SECRET`
+- `ADMIN_EMAIL`
+- `ADMIN_PASSWORD`
+- `RESERVATION_CONFLICT_WINDOW_MINUTES`
+
+## Local Development
+
+1. Install dependencies:
+	`npm install`
+
+2. Start the dev server on port `3000`:
+	`npm run dev`
+
+3. Open:
+	`http://localhost:3000`
+
+## Production Run
+
+1. Build the app:
+	`npm run build`
+
+2. Start the production server:
+	`npm start`
+
+## Scripts
+
+- `npm run dev` - start development server on port `3000`
+- `npm run build` - create production build
+- `npm start` - start production server from build output
+
+## Main Routes
+
+- `/` - landing page
+- `/reserve` - customer reservation + payment
+- `/reserve/confirmation` - payment confirmation page
+- `/admin/login` - admin login
+- `/admin/dashboard` - admin dashboard
+- `/admin/sections` - section management
+- `/admin/tables` - table management
+- `/admin/reservations` - reservation management
+
+## API Routes
+
+- `/api/auth`
+- `/api/sections`
+- `/api/tables`
+- `/api/reservations`
+- `/api/payments/create-order`
+- `/api/payments/verify`
+- `/api/payments/webhook`
+
+## Troubleshooting
+
+### Styles or JS chunks not loading (404 under `/_next/static/...`)
+
+1. Stop all running Node/Next servers.
+2. Start only one server mode at a time:
+	- Dev: `npm run dev`
+	- Prod: `npm run build` then `npm start`
+3. Hard refresh the browser (`Ctrl+F5`) to clear stale chunk references.
+
+### Port 3000 is already in use
+
+If `npm run dev` fails because port `3000` is occupied, stop the existing process using that port, then run `npm run dev` again.
+
+### `npm start` fails with "Could not find a production build"
+
+Run `npm run build` first, then run `npm start`.
