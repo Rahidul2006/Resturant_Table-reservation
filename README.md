@@ -1,6 +1,6 @@
 # Restaurant Table Reservation System (Next.js)
 
-A full-stack reservation system built with Next.js App Router, SQLite, Tailwind CSS, and Razorpay.
+A full-stack reservation system built with Next.js App Router, SQLite, Tailwind CSS, and Paytm.
 
 ## Prerequisites
 
@@ -11,7 +11,7 @@ A full-stack reservation system built with Next.js App Router, SQLite, Tailwind 
 
 - Customer reservation form with automatic table assignment
 - Reservation conflict handling by configurable time window
-- Razorpay security charge flow (order creation, checkout verification, webhook verification)
+- Paytm security charge flow (order creation, checkout redirect, callback verification)
 - Admin authentication with signed HTTP-only cookie sessions
 - Admin dashboard with live stats
 - Section CRUD, table CRUD, QR generation, reservation status management
@@ -21,7 +21,7 @@ A full-stack reservation system built with Next.js App Router, SQLite, Tailwind 
 - Next.js (App Router)
 - SQLite via `better-sqlite3`
 - Tailwind CSS v4
-- Razorpay APIs
+- Paytm Payment Gateway APIs
 
 ## Environment Variables
 
@@ -31,9 +31,10 @@ You can copy values from `.env.example` and update secrets for your environment.
 
 Required:
 
-- `RAZORPAY_KEY_ID`
-- `RAZORPAY_SECRET`
-- `RAZORPAY_WEBHOOK_SECRET`
+- `PAYTM_MID`
+- `PAYTM_MERCHANT_KEY`
+- `PAYTM_WEBSITE`
+- `PAYTM_CALLBACK_URL`
 
 Optional:
 
@@ -84,9 +85,8 @@ Optional:
 - `/api/sections`
 - `/api/tables`
 - `/api/reservations`
-- `/api/payments/create-order`
-- `/api/payments/verify`
-- `/api/payments/webhook`
+- `/api/payments/paytm/create-order`
+- `/api/payments/paytm/callback`
 
 ## Troubleshooting
 

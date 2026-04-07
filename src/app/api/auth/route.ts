@@ -1,4 +1,4 @@
-import { db } from '../../../lib/db.js';
+import { getCollection, ensureInitialized } from '../../../lib/db.js';
 import {
   clearSessionCookie,
   createSessionToken,
@@ -10,12 +10,6 @@ import { jsonResponse, parseRequestBody } from '../../../lib/apiUtils';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-type AdminRecord = {
-  id: number;
-  email: string;
-  password_hash: string;
-};
 
 export async function GET(request: Request): Promise<Response> {
   const session = getSessionFromRequest(request);
@@ -49,9 +43,9 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const admin = db
-    .prepare('SELECT id, email, password_hash FROM admins WHERE email = ?')
-    .get(email) as AdminRecord | undefined;
+  await ensureInitialized();
+  const adminsCollection = await getCollection('admins');
+  const admin = await adminsCollection.findOne({ email });
 
   if (!admin || !verifyPassword(password, admin.password_hash)) {
     return jsonResponse(
@@ -63,7 +57,7 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const sessionToken = createSessionToken({ id: admin.id, email: admin.email });
+  const sessionToken = createSessionToken({ id: admin._id.toString(), email: admin.email });
   setSessionCookie(headers, sessionToken);
 
   return jsonResponse(
@@ -71,7 +65,7 @@ export async function POST(request: Request): Promise<Response> {
       success: true,
       message: 'Login successful.',
       admin: {
-        id: admin.id,
+        id: admin._id.toString(),
         email: admin.email
       }
     },

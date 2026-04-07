@@ -1,5 +1,5 @@
 import AdminShell from '../../../components/AdminShell';
-import { db } from '../../../lib/db.js';
+import { getCollection, ensureInitialized } from '../../../lib/db.js';
 import { requireAdminSession } from '../../../lib/serverAuth';
 
 export const runtime = 'nodejs';
@@ -14,9 +14,14 @@ type SectionRow = {
 
 export default async function AdminSectionsPage() {
   const session = await requireAdminSession();
-  const sections = db
-    .prepare('SELECT id, name, description, created_at FROM sections ORDER BY created_at DESC, id DESC')
-    .all() as SectionRow[];
+  
+  await ensureInitialized();
+  const sectionsCollection = await getCollection('sections');
+  const sectionsRaw = await sectionsCollection.find().sort({ created_at: -1, _id: -1 }).toArray();
+  const sections = sectionsRaw.map((s: any) => ({
+    ...s,
+    id: s._id.toString()
+  })) as SectionRow[];
 
   const inlineScript = `
     const createForm = document.getElementById('section-create-form');

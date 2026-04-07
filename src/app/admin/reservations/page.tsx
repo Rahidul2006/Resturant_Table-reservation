@@ -34,8 +34,8 @@ function statusClass(status: ReservationStatus) {
 
 export default async function AdminReservationsPage() {
   const session = await requireAdminSession();
-  const todayReservations = listReservations('today') as ReservationRow[];
-  const upcomingReservations = listReservations('upcoming') as ReservationRow[];
+  const todayReservations = (await listReservations('today')) as ReservationRow[];
+  const upcomingReservations = (await listReservations('upcoming')) as ReservationRow[];
 
   const inlineScript = `
     async function parseApiJson(response, fallbackMessage) {

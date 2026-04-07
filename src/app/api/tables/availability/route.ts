@@ -97,11 +97,11 @@ export async function GET(request: Request): Promise<Response> {
     sectionId = parsedSectionId;
   }
 
-  const sections = getSeatMapAvailability({
+  const sections = await getSeatMapAvailability({
     reservationDate,
     reservationTime,
     guests,
-    sectionId
+    sectionId: sectionId ? String(sectionId) : null
   });
 
   return jsonResponse({

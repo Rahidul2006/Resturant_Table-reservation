@@ -17,9 +17,9 @@ type ReservationRow = {
 
 export default async function AdminDashboardPage() {
   const session = await requireAdminSession();
-  const stats = getDashboardStats();
-  const todayReservations = listReservations('today') as ReservationRow[];
-  const upcomingReservations = (listReservations('upcoming') as ReservationRow[]).slice(0, 8);
+  const stats = await getDashboardStats();
+  const todayReservations = (await listReservations('today')) as ReservationRow[];
+  const upcomingReservations = ((await listReservations('upcoming')) as ReservationRow[]).slice(0, 8);
 
   return (
     <AdminShell title="Dashboard" email={session.email} pathname="/admin/dashboard">

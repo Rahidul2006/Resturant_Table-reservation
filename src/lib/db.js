@@ -1,162 +1,123 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import Database from 'better-sqlite3';
+import { MongoClient, ObjectId, ServerApiVersion } from 'mongodb';
 import { hashPassword } from './auth.js';
 
-const projectRoot = process.cwd();
-const dataDirectory = path.join(projectRoot, 'data');
-const databasePath = path.join(dataDirectory, 'restaurant.db');
+const MONGODB_URI = process.env.MONGODB_URI;
+const MONGODB_DB_NAME = process.env.MONGODB_DB_NAME || 'restaurant_reservation';
 
-if (!fs.existsSync(dataDirectory)) {
-  fs.mkdirSync(dataDirectory, { recursive: true });
+if (!MONGODB_URI) {
+  throw new Error('Please define the MONGODB_URI environment variable inside .env');
 }
 
-export const db = new Database(databasePath);
+/**
+ * Global is used here to maintain a cached connection across hot reloads
+ * in development. This prevents connections growing exponentially
+ * during API Route usage.
+ */
+let cachedClient = global.mongoClient;
+let cachedDb = global.mongoDb;
 
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-
-function hasColumn(tableName, columnName) {
-  const columns = db.prepare(`PRAGMA table_info(${tableName})`).all();
-  return columns.some((column) => column.name === columnName);
-}
-
-function ensureTableLayoutColumns() {
-  if (!hasColumn('tables', 'layout_row')) {
-    db.exec('ALTER TABLE tables ADD COLUMN layout_row INTEGER NOT NULL DEFAULT 0');
+export async function connectToDatabase() {
+  if (cachedClient && cachedDb) {
+    return { client: cachedClient, db: cachedDb };
   }
 
-  if (!hasColumn('tables', 'layout_col')) {
-    db.exec('ALTER TABLE tables ADD COLUMN layout_col INTEGER NOT NULL DEFAULT 0');
-  }
-
-  const rows = db
-    .prepare('SELECT id, section_id, layout_row, layout_col FROM tables ORDER BY section_id ASC, id ASC')
-    .all();
-
-  const occupiedBySection = new Map();
-  const updates = [];
-
-  for (const row of rows) {
-    const sectionKey = String(row.section_id);
-    const occupied = occupiedBySection.get(sectionKey) ?? new Set();
-    occupiedBySection.set(sectionKey, occupied);
-
-    const currentRow = Number(row.layout_row);
-    const currentCol = Number(row.layout_col);
-    const currentKey = `${currentRow}:${currentCol}`;
-
-    if (Number.isInteger(currentRow) && currentRow >= 0 && Number.isInteger(currentCol) && currentCol >= 0 && !occupied.has(currentKey)) {
-      occupied.add(currentKey);
-      continue;
+  const client = new MongoClient(MONGODB_URI, {
+    serverApi: {
+      version: ServerApiVersion.v1,
+      strict: true,
+      deprecationErrors: true,
     }
+  });
 
-    let slotIndex = 0;
-    let slotKey = `${Math.floor(slotIndex / 12)}:${slotIndex % 12}`;
+  await client.connect();
+  const db = client.db(MONGODB_DB_NAME);
 
-    while (occupied.has(slotKey)) {
-      slotIndex += 1;
-      slotKey = `${Math.floor(slotIndex / 12)}:${slotIndex % 12}`;
-    }
-
-    occupied.add(slotKey);
-
-    updates.push({
-      id: Number(row.id),
-      layout_row: Math.floor(slotIndex / 12),
-      layout_col: slotIndex % 12
-    });
+  if (process.env.NODE_ENV !== 'production') {
+    global.mongoClient = client;
+    global.mongoDb = db;
   }
 
-  if (updates.length > 0) {
-    const updateStatement = db.prepare('UPDATE tables SET layout_row = ?, layout_col = ? WHERE id = ?');
-    const updateTransaction = db.transaction((items) => {
-      for (const item of items) {
-        updateStatement.run(item.layout_row, item.layout_col, item.id);
-      }
-    });
+  cachedClient = client;
+  cachedDb = db;
 
-    updateTransaction(updates);
-  }
+  return { client, db };
 }
 
-export function initializeDatabase() {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS admins (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      email TEXT NOT NULL UNIQUE,
-      password_hash TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
+export async function getDb() {
+  const { db } = await connectToDatabase();
+  return db;
+}
 
-    CREATE TABLE IF NOT EXISTS sections (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE,
-      description TEXT,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
+export async function getCollection(name) {
+  const db = await getDb();
+  return db.collection(name);
+}
 
-    CREATE TABLE IF NOT EXISTS tables (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      table_number TEXT NOT NULL,
-      capacity INTEGER NOT NULL,
-      section_id INTEGER NOT NULL,
-      layout_row INTEGER NOT NULL DEFAULT 0,
-      layout_col INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive')),
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE(table_number, section_id),
-      FOREIGN KEY(section_id) REFERENCES sections(id) ON DELETE CASCADE
-    );
+// Re-export ObjectId for easy usage
+export { ObjectId };
 
-    CREATE TABLE IF NOT EXISTS reservations (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      customer_name TEXT NOT NULL,
-      phone TEXT NOT NULL,
-      email TEXT NOT NULL,
-      guests INTEGER NOT NULL,
-      reservation_date TEXT NOT NULL,
-      reservation_time TEXT NOT NULL,
-      table_id INTEGER NOT NULL,
-      section_id INTEGER NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'confirmed', 'cancelled')),
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY(table_id) REFERENCES tables(id) ON DELETE CASCADE,
-      FOREIGN KEY(section_id) REFERENCES sections(id) ON DELETE CASCADE
-    );
+export async function initializeDatabase() {
+  const db = await getDb();
 
-    CREATE TABLE IF NOT EXISTS payments (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      reservation_id INTEGER,
-      amount INTEGER NOT NULL,
-      razorpay_order_id TEXT NOT NULL UNIQUE,
-      razorpay_payment_id TEXT,
-      payment_status TEXT NOT NULL CHECK(payment_status IN ('pending', 'success', 'failed')),
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY(reservation_id) REFERENCES reservations(id) ON DELETE SET NULL
-    );
+  // Create Collections
+  const collections = await db.listCollections().toArray();
+  const collectionNames = collections.map(c => c.name);
 
-    CREATE INDEX IF NOT EXISTS idx_tables_section ON tables(section_id);
-    CREATE INDEX IF NOT EXISTS idx_reservations_lookup ON reservations(table_id, reservation_date, reservation_time, status);
-    CREATE INDEX IF NOT EXISTS idx_reservations_date_status ON reservations(reservation_date, status);
-    CREATE INDEX IF NOT EXISTS idx_payments_order_id ON payments(razorpay_order_id);
-    CREATE INDEX IF NOT EXISTS idx_payments_reservation_id ON payments(reservation_id);
-  `);
+  if (!collectionNames.includes('admins')) {
+    await db.createCollection('admins');
+  }
+  if (!collectionNames.includes('sections')) {
+    await db.createCollection('sections');
+  }
+  if (!collectionNames.includes('tables')) {
+    await db.createCollection('tables');
+  }
+  if (!collectionNames.includes('reservations')) {
+    await db.createCollection('reservations');
+  }
+  if (!collectionNames.includes('payments')) {
+    await db.createCollection('payments');
+  }
 
-  ensureTableLayoutColumns();
+  // Create Indexes
+  const adminsCollection = db.collection('admins');
+  await adminsCollection.createIndex({ email: 1 }, { unique: true });
 
-  const adminCountRow = db.prepare('SELECT COUNT(*) AS count FROM admins').get();
-  const adminCount = Number(adminCountRow?.count ?? 0);
+  const sectionsCollection = db.collection('sections');
+  await sectionsCollection.createIndex({ name: 1 }, { unique: true });
 
+  const tablesCollection = db.collection('tables');
+  await tablesCollection.createIndex({ table_number: 1, section_id: 1 }, { unique: true });
+  await tablesCollection.createIndex({ section_id: 1 });
+
+  const reservationsCollection = db.collection('reservations');
+  await reservationsCollection.createIndex({ table_id: 1, reservation_date: 1, reservation_time: 1, status: 1 });
+  await reservationsCollection.createIndex({ reservation_date: 1, status: 1 });
+
+  const paymentsCollection = db.collection('payments');
+  await paymentsCollection.createIndex({ gateway_order_id: 1 }, { unique: true, sparse: true });
+  await paymentsCollection.createIndex({ reservation_id: 1 });
+
+  // Seed default admin if missing
+  const adminCount = await adminsCollection.countDocuments();
   if (adminCount === 0) {
     const defaultAdminEmail = String(process.env.ADMIN_EMAIL ?? 'admin@restaurant.com').toLowerCase().trim();
     const defaultAdminPassword = String(process.env.ADMIN_PASSWORD ?? 'admin123');
 
-    db.prepare('INSERT INTO admins (email, password_hash) VALUES (?, ?)').run(
-      defaultAdminEmail,
-      hashPassword(defaultAdminPassword)
-    );
+    await adminsCollection.insertOne({
+      email: defaultAdminEmail,
+      password_hash: hashPassword(defaultAdminPassword),
+      created_at: new Date().toISOString()
+    });
   }
 }
 
-initializeDatabase();
+// Do not call initializeDatabase here automatically, it should be awaited where needed, 
+// or called during startup if possible (e.g. at the first connection).
+// To keep it simple, we can have a flag.
+let isInitialized = false;
+export async function ensureInitialized() {
+  if (isInitialized) return;
+  await initializeDatabase();
+  isInitialized = true;
+}

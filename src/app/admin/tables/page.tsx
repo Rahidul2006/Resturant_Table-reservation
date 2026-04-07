@@ -1,5 +1,5 @@
 import AdminShell from '../../../components/AdminShell';
-import { db } from '../../../lib/db.js';
+import { getCollection, ensureInitialized } from '../../../lib/db.js';
 import { requireAdminSession } from '../../../lib/serverAuth';
 
 export const runtime = 'nodejs';
@@ -31,20 +31,30 @@ type GroupedSection = SectionRow & {
 export default async function AdminTablesPage() {
   const session = await requireAdminSession();
 
-  const sections = db
-    .prepare('SELECT id, name, description FROM sections ORDER BY name ASC')
-    .all() as SectionRow[];
+  await ensureInitialized();
+  const sectionsCollection = await getCollection('sections');
+  const sectionsRaw = await sectionsCollection.find().sort({ name: 1 }).toArray();
+  const sections = sectionsRaw.map((s: any) => ({
+    ...s,
+    id: s._id.toString(),
+  })) as SectionRow[];
 
-  const tables = db
-    .prepare(
-      `
-      SELECT t.id, t.table_number, t.capacity, t.section_id, t.layout_row, t.layout_col, t.status, t.created_at, s.name AS section_name
-      FROM tables t
-      INNER JOIN sections s ON s.id = t.section_id
-      ORDER BY s.name ASC, t.layout_row ASC, t.layout_col ASC, t.table_number ASC
-    `
-    )
-    .all() as TableRow[];
+  const tablesCollection = await getCollection('tables');
+  const tablesRaw = await tablesCollection.find().toArray();
+  const tables = tablesRaw.map((t: any) => {
+    const section = sections.find(s => s.id === (t.section_id ? t.section_id.toString() : ''));
+    return {
+      ...t,
+      id: t._id.toString(),
+      section_id: t.section_id ? t.section_id.toString() : null,
+      section_name: section ? section.name : 'Unknown'
+    };
+  }).sort((a: any, b: any) => {
+    if (a.section_name !== b.section_name) return a.section_name.localeCompare(b.section_name);
+    if (a.layout_row !== b.layout_row) return a.layout_row - b.layout_row;
+    if (a.layout_col !== b.layout_col) return a.layout_col - b.layout_col;
+    return a.table_number.localeCompare(b.table_number);
+  }) as TableRow[];
 
   const groupedSections = sections.map((section) => {
     const sectionTables = tables.filter((table) => table.section_id === section.id);

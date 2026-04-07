@@ -3,7 +3,7 @@ import {
   listReservations,
   updateReservationStatus
 } from '../../../lib/reservationService.js';
-import { jsonResponse, parseRequestBody, requireAdminSession, toPositiveInteger } from '../../../lib/apiUtils';
+import { jsonResponse, parseRequestBody, requireAdminSession } from '../../../lib/apiUtils';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -23,7 +23,7 @@ export async function GET(request: Request): Promise<Response> {
 
   const url = new URL(request.url);
   const scope = normalizeScope(url.searchParams.get('scope'));
-  const reservations = listReservations(scope);
+  const reservations = await listReservations(scope);
 
   return jsonResponse({ success: true, reservations });
 }
@@ -32,7 +32,7 @@ export async function POST(request: Request): Promise<Response> {
   const body = await parseRequestBody(request);
 
   try {
-    const reservation = createReservation(body);
+    const reservation = await createReservation(body);
 
     return jsonResponse(
       {
@@ -65,7 +65,7 @@ export async function PUT(request: Request): Promise<Response> {
   }
 
   const body = await parseRequestBody(request);
-  const reservationId = toPositiveInteger(body.id);
+  const reservationId = String(body.id ?? '').trim();
   const status = String(body.status ?? '').trim().toLowerCase();
 
   if (!reservationId) {
@@ -77,7 +77,7 @@ export async function PUT(request: Request): Promise<Response> {
   }
 
   try {
-    const reservation = updateReservationStatus(reservationId, status);
+    const reservation = await updateReservationStatus(reservationId, status);
 
     if (!reservation) {
       return jsonResponse({ success: false, message: 'Reservation not found.' }, 404);

@@ -1,4 +1,4 @@
-import { db } from './db.js';
+import { getCollection, ObjectId, ensureInitialized } from './db.js';
 
 const CONFLICT_WINDOW_MINUTES = Number(process.env.RESERVATION_CONFLICT_WINDOW_MINUTES ?? 120);
 const RESERVATION_STATUSES = new Set(['pending', 'confirmed', 'cancelled']);
@@ -31,22 +31,23 @@ function isValidEmail(emailValue) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(emailValue));
 }
 
-function normalizeSectionId(sectionIdValue) {
-  if (sectionIdValue === '' || sectionIdValue === null || sectionIdValue === undefined) {
+function normalizeId(idValue) {
+  if (idValue === '' || idValue === null || idValue === undefined) {
     return null;
   }
+  try {
+    return new ObjectId(idValue);
+  } catch {
+    return null;
+  }
+}
 
-  const value = Number(sectionIdValue);
-  return Number.isInteger(value) && value > 0 ? value : null;
+function normalizeSectionId(sectionIdValue) {
+  return normalizeId(sectionIdValue);
 }
 
 function normalizeTableId(tableIdValue) {
-  if (tableIdValue === '' || tableIdValue === null || tableIdValue === undefined) {
-    return null;
-  }
-
-  const value = Number(tableIdValue);
-  return Number.isInteger(value) && value > 0 ? value : null;
+  return normalizeId(tableIdValue);
 }
 
 function buildValidationError(message) {
@@ -59,53 +60,6 @@ function buildNoTableError(message) {
   const error = new Error(message);
   error.code = 'NO_TABLE_AVAILABLE';
   return error;
-}
-
-function getTableById(tableId) {
-  return db
-    .prepare(
-      `
-      SELECT t.id, t.table_number, t.capacity, t.section_id, t.status, s.name AS section_name
-      FROM tables t
-      INNER JOIN sections s ON s.id = t.section_id
-      WHERE t.id = ?
-    `
-    )
-    .get(tableId);
-}
-
-function getSectionRows(sectionId = null) {
-  let query = 'SELECT id, name, description FROM sections';
-  const params = [];
-
-  if (sectionId) {
-    query += ' WHERE id = ?';
-    params.push(sectionId);
-  }
-
-  query += ' ORDER BY name ASC';
-
-  return db.prepare(query).all(...params);
-}
-
-function getActiveTableRows(sectionId = null) {
-  let query = `
-    SELECT t.id, t.table_number, t.capacity, t.section_id, t.layout_row, t.layout_col, t.status, s.name AS section_name
-    FROM tables t
-    INNER JOIN sections s ON s.id = t.section_id
-    WHERE t.status = 'active'
-  `;
-
-  const params = [];
-
-  if (sectionId) {
-    query += ' AND t.section_id = ?';
-    params.push(sectionId);
-  }
-
-  query += ' ORDER BY s.name ASC, t.layout_row ASC, t.layout_col ASC, t.table_number ASC';
-
-  return db.prepare(query).all(...params);
 }
 
 export function validateReservationInput(payload) {
@@ -144,11 +98,11 @@ export function validateReservationInput(payload) {
     errors.push('Reservation time format must be HH:MM.');
   }
 
-  if (payload.section_id !== '' && payload.section_id !== null && payload.section_id !== undefined && sectionId === null) {
+  if (payload.section_id && sectionId === null) {
     errors.push('Preferred section is invalid.');
   }
 
-  if (payload.table_id !== '' && payload.table_id !== null && payload.table_id !== undefined && tableId === null) {
+  if (payload.table_id && tableId === null) {
     errors.push('Selected table is invalid.');
   }
 
@@ -167,30 +121,111 @@ export function validateReservationInput(payload) {
       guests,
       reservation_date: reservationDate,
       reservation_time: reservationTime,
-      section_id: sectionId,
-      table_id: tableId
+      section_id: sectionId ? String(sectionId) : null,
+      table_id: tableId ? String(tableId) : null
     }
   };
 }
 
-export function hasTimeConflict(tableId, reservationDate, reservationTime) {
+async function getTableById(tableId) {
+  await ensureInitialized();
+  const tablesCollection = await getCollection('tables');
+  const sectionsCollection = await getCollection('sections');
+  
+  const idValue = normalizeId(tableId);
+  if (!idValue) return null;
+
+  const table = await tablesCollection.findOne({ _id: idValue });
+  if (!table) return null;
+
+  let sectionName = null;
+  if (table.section_id) {
+    const sectionIdVal = normalizeId(table.section_id);
+    if(sectionIdVal) {
+      const section = await sectionsCollection.findOne({ _id: sectionIdVal });
+      if (section) sectionName = section.name;
+    }
+  }
+
+  return {
+    ...table,
+    id: table._id.toString(),
+    section_id: table.section_id ? table.section_id.toString() : null,
+    section_name: sectionName
+  };
+}
+
+async function getSectionRows(sectionId = null) {
+  await ensureInitialized();
+  const sectionsCollection = await getCollection('sections');
+  
+  const query = {};
+  const idValue = normalizeId(sectionId);
+  if (idValue) {
+    query._id = idValue;
+  }
+
+  const sections = await sectionsCollection.find(query).sort({ name: 1 }).toArray();
+  return sections.map(s => ({
+    ...s,
+    id: s._id.toString()
+  }));
+}
+
+async function getActiveTableRows(sectionId = null) {
+  await ensureInitialized();
+  const tablesCollection = await getCollection('tables');
+  const sectionsCollection = await getCollection('sections');
+
+  // Preload sections to join
+  const allSections = await sectionsCollection.find().toArray();
+  const sectionMap = new Map(allSections.map(s => [s._id.toString(), s.name]));
+
+  const query = { status: 'active' };
+  const idValue = normalizeId(sectionId);
+  if (idValue) {
+    query.section_id = idValue;
+  }
+
+  const tablesRaw = await tablesCollection.find(query).toArray();
+  
+  const tables = tablesRaw.map(t => ({
+    ...t,
+    id: t._id.toString(),
+    section_id: t.section_id ? t.section_id.toString() : null,
+    section_name: sectionMap.get(t.section_id ? t.section_id.toString() : '') || 'Unknown'
+  }));
+
+  tables.sort((a, b) => {
+    if (a.section_name !== b.section_name) {
+      return a.section_name.localeCompare(b.section_name);
+    }
+    if (a.layout_row !== b.layout_row) return a.layout_row - b.layout_row;
+    if (a.layout_col !== b.layout_col) return a.layout_col - b.layout_col;
+    return a.table_number.localeCompare(b.table_number);
+  });
+
+  return tables;
+}
+
+export async function hasTimeConflict(tableId, reservationDate, reservationTime) {
   const requestedMinutes = toMinutes(reservationTime);
 
   if (requestedMinutes === null) {
     return true;
   }
 
-  const existingReservations = db
-    .prepare(
-      `
-      SELECT reservation_time
-      FROM reservations
-      WHERE table_id = ?
-        AND reservation_date = ?
-        AND status IN ('pending', 'confirmed')
-    `
-    )
-    .all(tableId, reservationDate);
+  await ensureInitialized();
+  const reservationsCollection = await getCollection('reservations');
+  
+  const idValue = normalizeId(tableId);
+  if (!idValue) return true;
+
+  const existingReservations = await reservationsCollection.find({
+    table_id: idValue,
+    reservation_date: reservationDate,
+    status: { $in: ['pending', 'confirmed'] }
+  }).toArray();
 
   for (const reservation of existingReservations) {
     const existingMinutes = toMinutes(reservation.reservation_time);
@@ -207,28 +242,40 @@ export function hasTimeConflict(tableId, reservationDate, reservationTime) {
   return false;
 }
 
-export function findAvailableTable({ guests, sectionId, reservationDate, reservationTime }) {
-  let query = `
-    SELECT t.id, t.table_number, t.capacity, t.section_id, s.name AS section_name
-    FROM tables t
-    INNER JOIN sections s ON s.id = t.section_id
-    WHERE t.status = 'active'
-      AND t.capacity >= ?
-  `;
+export async function findAvailableTable({ guests, sectionId, reservationDate, reservationTime }) {
+  await ensureInitialized();
+  const tablesCollection = await getCollection('tables');
+  const sectionsCollection = await getCollection('sections');
 
-  const params = [guests];
+  const allSections = await sectionsCollection.find().toArray();
+  const sectionMap = new Map(allSections.map(s => [s._id.toString(), s.name]));
 
-  if (sectionId) {
-    query += ' AND t.section_id = ?';
-    params.push(sectionId);
+  const query = {
+    status: 'active',
+    capacity: { $gte: Number(guests) }
+  };
+
+  const idValue = normalizeId(sectionId);
+  if (idValue) {
+    query.section_id = idValue;
   }
 
-  query += ' ORDER BY t.capacity ASC, t.table_number ASC';
+  const candidateTablesRaw = await tablesCollection.find(query).toArray();
+  const candidateTables = candidateTablesRaw.map(t => ({
+    ...t,
+    id: t._id.toString(),
+    section_id: t.section_id ? t.section_id.toString() : null,
+    section_name: sectionMap.get(t.section_id ? t.section_id.toString() : '') || 'Unknown'
+  }));
 
-  const candidateTables = db.prepare(query).all(...params);
+  candidateTables.sort((a, b) => {
+    if (a.capacity !== b.capacity) return a.capacity - b.capacity;
+    return a.table_number.localeCompare(b.table_number);
+  });
 
   for (const table of candidateTables) {
-    if (!hasTimeConflict(table.id, reservationDate, reservationTime)) {
+    const conflict = await hasTimeConflict(table.id, reservationDate, reservationTime);
+    if (!conflict) {
       return table;
     }
   }
@@ -236,19 +283,19 @@ export function findAvailableTable({ guests, sectionId, reservationDate, reserva
   return null;
 }
 
-export function getSeatMapAvailability({ reservationDate, reservationTime, guests, sectionId }) {
-  const normalizedSectionId = normalizeSectionId(sectionId);
+export async function getSeatMapAvailability({ reservationDate, reservationTime, guests, sectionId }) {
   const parsedGuests = Number(guests);
   const guestCount = Number.isInteger(parsedGuests) && parsedGuests > 0 ? parsedGuests : null;
   const hasValidDateTime = isValidDate(reservationDate) && isValidTime(reservationTime);
 
-  const sections = getSectionRows(normalizedSectionId).map((section) => ({
+  const sectionsRaw = await getSectionRows(sectionId);
+  const sections = sectionsRaw.map(section => ({
     ...section,
     tables: []
   }));
 
-  const sectionMap = new Map(sections.map((section) => [section.id, section]));
-  const tables = getActiveTableRows(normalizedSectionId);
+  const sectionMap = new Map(sections.map(section => [section.id, section]));
+  const tables = await getActiveTableRows(sectionId);
 
   for (const table of tables) {
     const tableSection = sectionMap.get(table.section_id);
@@ -259,7 +306,7 @@ export function getSeatMapAvailability({ reservationDate, reservationTime, guest
 
     const matchesGuestCount = guestCount ? table.capacity >= guestCount : true;
     const hasConflict = hasValidDateTime
-      ? hasTimeConflict(table.id, reservationDate, reservationTime)
+      ? await hasTimeConflict(table.id, reservationDate, reservationTime)
       : false;
 
     tableSection.tables.push({
@@ -273,21 +320,54 @@ export function getSeatMapAvailability({ reservationDate, reservationTime, guest
   return sections;
 }
 
-export function getReservationById(reservationId) {
-  return db
-    .prepare(
-      `
-      SELECT r.*, t.table_number, t.capacity AS table_capacity, s.name AS section_name
-      FROM reservations r
-      INNER JOIN tables t ON t.id = r.table_id
-      INNER JOIN sections s ON s.id = r.section_id
-      WHERE r.id = ?
-    `
-    )
-    .get(reservationId);
+export async function getReservationById(reservationId) {
+  await ensureInitialized();
+  const reservationsCollection = await getCollection('reservations');
+  const tablesCollection = await getCollection('tables');
+  const sectionsCollection = await getCollection('sections');
+  
+  const idValue = normalizeId(reservationId);
+  if (!idValue) return null;
+
+  const reservation = await reservationsCollection.findOne({ _id: idValue });
+  if (!reservation) return null;
+
+  let tableNumber = null;
+  let tableCapacity = null;
+  if (reservation.table_id) {
+    const tableValue = normalizeId(reservation.table_id);
+    if(tableValue) {
+      const table = await tablesCollection.findOne({ _id: tableValue });
+      if (table) {
+        tableNumber = table.table_number;
+        tableCapacity = table.capacity;
+      }
+    }
+  }
+
+  let sectionName = null;
+  if (reservation.section_id) {
+    const sectionValue = normalizeId(reservation.section_id);
+    if(sectionValue) {
+      const section = await sectionsCollection.findOne({ _id: sectionValue });
+      if (section) {
+        sectionName = section.name;
+      }
+    }
+  }
+
+  return {
+    ...reservation,
+    id: reservation._id.toString(),
+    table_id: reservation.table_id ? reservation.table_id.toString() : null,
+    section_id: reservation.section_id ? reservation.section_id.toString() : null,
+    table_number: tableNumber,
+    table_capacity: tableCapacity,
+    section_name: sectionName
+  };
 }
 
-export function createReservation(payload) {
+export async function createReservation(payload) {
   const { errors, data } = validateReservationInput(payload);
 
   if (errors.length > 0) {
@@ -297,7 +377,7 @@ export function createReservation(payload) {
   let selectedTable = null;
 
   if (data.table_id) {
-    selectedTable = getTableById(data.table_id);
+    selectedTable = await getTableById(data.table_id);
 
     if (!selectedTable || selectedTable.status !== 'active') {
       throw buildNoTableError('Selected table is not available.');
@@ -311,11 +391,11 @@ export function createReservation(payload) {
       throw buildValidationError('Selected table cannot accommodate the selected guest count.');
     }
 
-    if (hasTimeConflict(selectedTable.id, data.reservation_date, data.reservation_time)) {
+    if (await hasTimeConflict(selectedTable.id, data.reservation_date, data.reservation_time)) {
       throw buildNoTableError('Selected table is already booked for this date and time.');
     }
   } else {
-    selectedTable = findAvailableTable({
+    selectedTable = await findAvailableTable({
       guests: data.guests,
       sectionId: data.section_id,
       reservationDate: data.reservation_date,
@@ -327,64 +407,71 @@ export function createReservation(payload) {
     throw buildNoTableError('No table available for this date/time and guest count.');
   }
 
-  const result = db
-    .prepare(
-      `
-      INSERT INTO reservations (
-        customer_name,
-        phone,
-        email,
-        guests,
-        reservation_date,
-        reservation_time,
-        table_id,
-        section_id,
-        status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-    `
-    )
-    .run(
-      data.customer_name,
-      data.phone,
-      data.email,
-      data.guests,
-      data.reservation_date,
-      data.reservation_time,
-      selectedTable.id,
-      selectedTable.section_id
-    );
+  await ensureInitialized();
+  const reservationsCollection = await getCollection('reservations');
 
-  return getReservationById(result.lastInsertRowid);
+  const insertResult = await reservationsCollection.insertOne({
+    customer_name: data.customer_name,
+    phone: data.phone,
+    email: data.email,
+    guests: data.guests,
+    reservation_date: data.reservation_date,
+    reservation_time: data.reservation_time,
+    table_id: new ObjectId(selectedTable.id),
+    section_id: new ObjectId(selectedTable.section_id),
+    status: 'pending',
+    created_at: new Date().toISOString()
+  });
+
+  return await getReservationById(insertResult.insertedId);
 }
 
-export function listReservations(scope = 'all') {
+export async function listReservations(scope = 'all') {
+  await ensureInitialized();
+  const reservationsCollection = await getCollection('reservations');
+  const tablesCollection = await getCollection('tables');
+  const sectionsCollection = await getCollection('sections');
+  
   const today = new Date().toISOString().slice(0, 10);
-  let whereClause = '';
-  const params = [];
+  const query = {};
 
   if (scope === 'today') {
-    whereClause = 'WHERE r.reservation_date = ?';
-    params.push(today);
+    query.reservation_date = today;
   } else if (scope === 'upcoming') {
-    whereClause = 'WHERE r.reservation_date > ?';
-    params.push(today);
+    query.reservation_date = { $gt: today };
   }
 
-  return db
-    .prepare(
-      `
-      SELECT r.*, t.table_number, t.capacity AS table_capacity, s.name AS section_name
-      FROM reservations r
-      INNER JOIN tables t ON t.id = r.table_id
-      INNER JOIN sections s ON s.id = r.section_id
-      ${whereClause}
-      ORDER BY r.reservation_date ASC, r.reservation_time ASC
-    `
-    )
-    .all(...params);
+  const reservationsRaw = await reservationsCollection
+    .find(query)
+    .sort({ reservation_date: 1, reservation_time: 1 })
+    .toArray();
+
+  const allTables = await tablesCollection.find().toArray();
+  const tableMap = new Map(allTables.map(t => [t._id.toString(), t]));
+
+  const allSections = await sectionsCollection.find().toArray();
+  const sectionMap = new Map(allSections.map(s => [s._id.toString(), s.name]));
+
+  const mapped = reservationsRaw.map(r => {
+    const tableIdStr = r.table_id ? r.table_id.toString() : '';
+    const sectionIdStr = r.section_id ? r.section_id.toString() : '';
+    const table = tableMap.get(tableIdStr);
+
+    return {
+      ...r,
+      id: r._id.toString(),
+      table_id: tableIdStr,
+      section_id: sectionIdStr,
+      table_number: table ? table.table_number : null,
+      table_capacity: table ? table.capacity : null,
+      section_name: sectionMap.get(sectionIdStr) || null
+    };
+  });
+
+  return mapped;
 }
 
-export function updateReservationStatus(reservationId, status) {
+export async function updateReservationStatus(reservationId, status) {
   const normalizedStatus = String(status ?? '').trim().toLowerCase();
 
   if (!RESERVATION_STATUSES.has(normalizedStatus)) {
@@ -393,7 +480,7 @@ export function updateReservationStatus(reservationId, status) {
     throw statusError;
   }
 
-  const existingReservation = getReservationById(reservationId);
+  const existingReservation = await getReservationById(reservationId);
 
   if (!existingReservation) {
     return null;
@@ -403,37 +490,41 @@ export function updateReservationStatus(reservationId, status) {
     return existingReservation;
   }
 
-  const result = db
-    .prepare('UPDATE reservations SET status = ? WHERE id = ?')
-    .run(normalizedStatus, reservationId);
+  await ensureInitialized();
+  const reservationsCollection = await getCollection('reservations');
 
-  if (result.changes === 0) {
-    return getReservationById(reservationId);
+  const idValue = normalizeId(reservationId);
+  const updateResult = await reservationsCollection.updateOne(
+    { _id: idValue },
+    { $set: { status: normalizedStatus } }
+  );
+
+  if (updateResult.modifiedCount === 0) {
+    return await getReservationById(reservationId);
   }
 
-  return getReservationById(reservationId);
+  return await getReservationById(reservationId);
 }
 
-export function getDashboardStats() {
+export async function getDashboardStats() {
+  await ensureInitialized();
+  const sectionsCollection = await getCollection('sections');
+  const tablesCollection = await getCollection('tables');
+  const reservationsCollection = await getCollection('reservations');
+
   const today = new Date().toISOString().slice(0, 10);
 
-  const sections = Number(db.prepare('SELECT COUNT(*) AS count FROM sections').get().count ?? 0);
-  const tables = Number(db.prepare('SELECT COUNT(*) AS count FROM tables').get().count ?? 0);
-  const todayReservations = Number(
-    db.prepare('SELECT COUNT(*) AS count FROM reservations WHERE reservation_date = ?').get(today).count ?? 0
-  );
-  const upcomingReservations = Number(
-    db.prepare('SELECT COUNT(*) AS count FROM reservations WHERE reservation_date > ?').get(today).count ?? 0
-  );
-  const pendingReservations = Number(
-    db.prepare("SELECT COUNT(*) AS count FROM reservations WHERE status = 'pending'").get().count ?? 0
-  );
+  const sectionsCount = await sectionsCollection.countDocuments();
+  const tablesCount = await tablesCollection.countDocuments();
+  const todayReservationsCount = await reservationsCollection.countDocuments({ reservation_date: today });
+  const upcomingReservationsCount = await reservationsCollection.countDocuments({ reservation_date: { $gt: today } });
+  const pendingReservationsCount = await reservationsCollection.countDocuments({ status: 'pending' });
 
   return {
-    sections,
-    tables,
-    todayReservations,
-    upcomingReservations,
-    pendingReservations
+    sections: sectionsCount,
+    tables: tablesCount,
+    todayReservations: todayReservationsCount,
+    upcomingReservations: upcomingReservationsCount,
+    pendingReservations: pendingReservationsCount
   };
 }

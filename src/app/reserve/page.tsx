@@ -1,4 +1,4 @@
-import { db } from '../../lib/db.js';
+import { getCollection, ensureInitialized } from '../../lib/db.js';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -24,22 +24,31 @@ type GroupedSectionMap = SectionRow & {
   gridColumns: number;
 };
 
-export default function ReservePage() {
-  const sections = db
-    .prepare('SELECT id, name, description FROM sections ORDER BY name ASC')
-    .all() as SectionRow[];
+export default async function ReservePage() {
+  await ensureInitialized();
+  const sectionsCollection = await getCollection('sections');
+  const sectionsRaw = await sectionsCollection.find().sort({ name: 1 }).toArray();
+  const sections = sectionsRaw.map((s: any) => ({
+    ...s,
+    id: s._id.toString()
+  })) as SectionRow[];
 
-  const activeTables = db
-    .prepare(
-      `
-      SELECT t.id, t.table_number, t.capacity, t.section_id, t.layout_row, t.layout_col, s.name AS section_name
-      FROM tables t
-      INNER JOIN sections s ON s.id = t.section_id
-      WHERE t.status = 'active'
-      ORDER BY s.name ASC, t.layout_row ASC, t.layout_col ASC, t.table_number ASC
-    `
-    )
-    .all() as TableSeatRow[];
+  const tablesCollection = await getCollection('tables');
+  const activeTablesRaw = await tablesCollection.find({ status: 'active' }).toArray();
+  const activeTables = activeTablesRaw.map((t: any) => {
+    const section = sections.find(s => s.id === (t.section_id ? t.section_id.toString() : ''));
+    return {
+      ...t,
+      id: t._id.toString(),
+      section_id: t.section_id ? t.section_id.toString() : null,
+      section_name: section ? section.name : 'Unknown'
+    };
+  }).sort((a: any, b: any) => {
+    if (a.section_name !== b.section_name) return a.section_name.localeCompare(b.section_name);
+    if (a.layout_row !== b.layout_row) return a.layout_row - b.layout_row;
+    if (a.layout_col !== b.layout_col) return a.layout_col - b.layout_col;
+    return a.table_number.localeCompare(b.table_number);
+  }) as TableSeatRow[];
 
   const groupedSections = sections.map((section) => {
     const sectionTables = activeTables.filter((table) => table.section_id === section.id);
@@ -54,10 +63,8 @@ export default function ReservePage() {
 
   const hasSeatData = groupedSections.some((section) => section.tables.length > 0);
   const minDate = new Date().toISOString().slice(0, 10);
-  const razorpayKeyId = process.env.RAZORPAY_KEY_ID ?? '';
 
   const inlineScript = `
-    const razorpayKeyId = ${JSON.stringify(razorpayKeyId)};
     const form = document.getElementById('reservation-form');
     const submitButton = document.getElementById('reservation-submit');
     const selectedTableInput = document.getElementById('selected-table-id');
@@ -323,7 +330,7 @@ export default function ReservePage() {
 
           const reservation = result.reservation;
 
-          const orderResponse = await fetch('/api/payments/create-order', {
+          const orderResponse = await fetch('/api/payments/razorpay/create-order', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json'
@@ -333,62 +340,56 @@ export default function ReservePage() {
             })
           });
 
-          const orderResult = await parseApiJson(orderResponse, 'Unable to create payment order.');
+          const orderResult = await parseApiJson(orderResponse, 'Unable to create Razorpay order.');
 
-          const RazorpayCtor = window.Razorpay;
-
-          if (!RazorpayCtor) {
-            throw new Error('Razorpay checkout failed to load. Please refresh and try again.');
-          }
-
-          const checkout = new RazorpayCtor({
-            key: orderResult.key_id || razorpayKeyId,
-            amount: orderResult.amount,
-            currency: orderResult.currency,
-            name: 'Restaurant Reservation',
-            description: 'Reservation Security Charge',
-            order_id: orderResult.razorpay_order_id,
-            prefill: {
-              name: String(payload.customer_name || ''),
-              email: String(payload.email || ''),
-              contact: String(payload.phone || '')
-            },
-            handler: async (paymentResult) => {
-              try {
-                const verifyResponse = await fetch('/api/payments/verify', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json'
-                  },
-                  body: JSON.stringify({
-                    reservation_id: reservation.id,
-                    razorpay_order_id: paymentResult.razorpay_order_id,
-                    razorpay_payment_id: paymentResult.razorpay_payment_id,
-                    razorpay_signature: paymentResult.razorpay_signature
-                  })
-                });
-
-                await parseApiJson(verifyResponse, 'Payment verification failed.');
-
-                window.location.href = '/reserve/confirmation?reservation_id=' + reservation.id;
-              } catch (verificationError) {
-                window.alert(
-                  verificationError instanceof Error
-                    ? verificationError.message
-                    : 'Payment verification failed.'
-                );
+          const script = document.createElement('script');
+          script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+          script.onload = () => {
+            const options = {
+              key: orderResult.key_id,
+              amount: orderResult.amount,
+              currency: orderResult.currency,
+              name: "Restaurant Reservation",
+              description: "Security Charge",
+              order_id: orderResult.order_id,
+              handler: async function (response) {
+                try {
+                  const verifyRes = await fetch('/api/payments/razorpay/verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      razorpay_payment_id: response.razorpay_payment_id,
+                      razorpay_order_id: response.razorpay_order_id,
+                      razorpay_signature: response.razorpay_signature,
+                      reservation_id: reservation.id
+                    })
+                  });
+                  await parseApiJson(verifyRes, 'Payment verification failed.');
+                  window.location.href = '/reserve/confirmation?reservation_id=' + reservation.id;
+                } catch (e) {
+                  window.location.href = '/reserve?payment=failed&reservation_id=' + reservation.id + '&reason=' + encodeURIComponent(e.message);
+                }
+              },
+              prefill: {
+                name: payload.customer_name,
+                email: payload.email,
+                contact: payload.phone
+              },
+              theme: {
+                color: "#f59e0b"
               }
-            },
-            theme: {
-              color: '#b45309'
-            }
-          });
-
-          checkout.on('payment.failed', () => {
-            window.alert('Payment was not completed. Reservation remains unconfirmed.');
-          });
-
-          checkout.open();
+            };
+            const rzp = new (window as any).Razorpay(options);
+            rzp.on('payment.failed', function (response) {
+              window.location.href = '/reserve?payment=failed&reservation_id=' + reservation.id + '&reason=' + encodeURIComponent(response.error.description);
+            });
+            rzp.open();
+          };
+          script.onerror = () => {
+            alert('Failed to load Razorpay SDK');
+            submitButton.removeAttribute('disabled');
+          };
+          document.body.appendChild(script);
         } catch (error) {
           window.alert(error instanceof Error ? error.message : 'Something went wrong.');
         } finally {
@@ -570,7 +571,6 @@ export default function ReservePage() {
         </aside>
       </div>
 
-      <script src="https://checkout.razorpay.com/v1/checkout.js" />
       <script dangerouslySetInnerHTML={{ __html: inlineScript }} />
     </section>
   );

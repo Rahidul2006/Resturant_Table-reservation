@@ -1,30 +1,8 @@
-import { db } from '../../../lib/db.js';
+import { getCollection, ObjectId, ensureInitialized } from '../../../lib/db.js';
 import { jsonResponse, parseRequestBody, requireAdminSession, toPositiveInteger } from '../../../lib/apiUtils';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-type SectionRecord = {
-  id: number;
-  name: string;
-  description: string | null;
-};
-
-type TableRecord = {
-  id: number;
-  table_number: string;
-  capacity: number;
-  section_id: number;
-  layout_row: number;
-  layout_col: number;
-  status: 'active' | 'inactive';
-  created_at: string;
-  section_name: string;
-};
-
-type GroupedSection = SectionRecord & {
-  tables: TableRecord[];
-};
 
 function toNonNegativeInteger(value: string | undefined): number | null {
   const parsed = Number(value);
@@ -36,30 +14,48 @@ function toNonNegativeInteger(value: string | undefined): number | null {
   return parsed;
 }
 
-function getGroupedTables(): GroupedSection[] {
-  const sections = db
-    .prepare('SELECT id, name, description FROM sections ORDER BY name ASC')
-    .all() as SectionRecord[];
+async function getGroupedTables() {
+  await ensureInitialized();
+  const sectionsCollection = await getCollection('sections');
+  const tablesCollection = await getCollection('tables');
 
-  const tables = db
-    .prepare(
-      `
-      SELECT t.id, t.table_number, t.capacity, t.section_id, t.layout_row, t.layout_col, t.status, t.created_at, s.name AS section_name
-      FROM tables t
-      INNER JOIN sections s ON s.id = t.section_id
-      ORDER BY s.name ASC, t.layout_row ASC, t.layout_col ASC, t.table_number ASC
-    `
-    )
-    .all() as TableRecord[];
+  const sectionsRaw = await sectionsCollection.find().sort({ name: 1 }).toArray();
+  const sections = sectionsRaw.map((s: any) => ({
+    ...s,
+    id: s._id.toString()
+  }));
 
-  return sections.map((section) => ({
+  const tablesRaw = await tablesCollection.find().toArray();
+  const tables = tablesRaw.map((t: any) => {
+    const section = sections.find((s: any) => s.id === (t.section_id ? t.section_id.toString() : ''));
+    return {
+      ...t,
+      id: t._id.toString(),
+      section_id: t.section_id ? t.section_id.toString() : null,
+      section_name: section ? section.name : 'Unknown'
+    };
+  });
+
+  tables.sort((a: any, b: any) => {
+    if (a.section_name !== b.section_name) {
+      return a.section_name.localeCompare(b.section_name);
+    }
+    if (a.layout_row !== b.layout_row) return a.layout_row - b.layout_row;
+    if (a.layout_col !== b.layout_col) return a.layout_col - b.layout_col;
+    return a.table_number.localeCompare(b.table_number);
+  });
+
+  return sections.map((section: any) => ({
     ...section,
-    tables: tables.filter((table) => table.section_id === section.id)
+    tables: tables.filter((table: any) => table.section_id === section.id)
   }));
 }
 
-function hasSection(sectionId: number) {
-  const row = db.prepare('SELECT id FROM sections WHERE id = ?').get(sectionId);
+async function hasSection(sectionIdValue: string) {
+  if (!ObjectId.isValid(sectionIdValue)) return false;
+  await ensureInitialized();
+  const sectionsCollection = await getCollection('sections');
+  const row = await sectionsCollection.findOne({ _id: new ObjectId(sectionIdValue) });
   return Boolean(row);
 }
 
@@ -68,7 +64,8 @@ export async function GET(request: Request): Promise<Response> {
     return jsonResponse({ success: false, message: 'Unauthorized.' }, 401);
   }
 
-  return jsonResponse({ success: true, sections: getGroupedTables() });
+  const sections = await getGroupedTables();
+  return jsonResponse({ success: true, sections });
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -79,7 +76,7 @@ export async function POST(request: Request): Promise<Response> {
   const body = await parseRequestBody(request);
   const tableNumber = String(body.table_number ?? '').trim();
   const capacity = toPositiveInteger(body.capacity);
-  const sectionId = toPositiveInteger(body.section_id);
+  const sectionIdValue = String(body.section_id ?? '').trim();
   const layoutRow = body.layout_row === undefined ? 0 : toNonNegativeInteger(body.layout_row);
   const layoutCol = body.layout_col === undefined ? 0 : toNonNegativeInteger(body.layout_col);
   const status = String(body.status ?? 'active').trim().toLowerCase();
@@ -92,7 +89,7 @@ export async function POST(request: Request): Promise<Response> {
     return jsonResponse({ success: false, message: 'A valid table capacity is required.' }, 400);
   }
 
-  if (!sectionId || !hasSection(sectionId)) {
+  if (!sectionIdValue || !(await hasSection(sectionIdValue))) {
     return jsonResponse({ success: false, message: 'A valid section is required.' }, 400);
   }
 
@@ -105,26 +102,36 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   try {
-    const result = db
-      .prepare(
-        'INSERT INTO tables (table_number, capacity, section_id, layout_row, layout_col, status) VALUES (?, ?, ?, ?, ?, ?)'
-      )
-      .run(tableNumber, capacity, sectionId, layoutRow, layoutCol, status);
+    await ensureInitialized();
+    const tablesCollection = await getCollection('tables');
 
-    const table = db
-      .prepare(
-        `
-        SELECT t.id, t.table_number, t.capacity, t.section_id, t.layout_row, t.layout_col, t.status, t.created_at, s.name AS section_name
-        FROM tables t
-        INNER JOIN sections s ON s.id = t.section_id
-        WHERE t.id = ?
-      `
-      )
-      .get(result.lastInsertRowid) as TableRecord;
+    const doc = {
+      table_number: tableNumber,
+      capacity,
+      section_id: new ObjectId(sectionIdValue),
+      layout_row: layoutRow,
+      layout_col: layoutCol,
+      status,
+      created_at: new Date().toISOString()
+    };
 
-    return jsonResponse({ success: true, table }, 201);
+    const result = await tablesCollection.insertOne(doc);
+    const table = await tablesCollection.findOne({ _id: result.insertedId });
+    
+    const sectionsCollection = await getCollection('sections');
+    const section = await sectionsCollection.findOne({ _id: new ObjectId(sectionIdValue) });
+
+    return jsonResponse({ 
+      success: true, 
+      table: {
+        ...table,
+        id: table._id.toString(),
+        section_id: table.section_id ? table.section_id.toString() : null,
+        section_name: section ? section.name : 'Unknown'
+      }
+    }, 201);
   } catch (error) {
-    if (error instanceof Error && error.message.includes('UNIQUE')) {
+    if (error instanceof Error && error.message.includes('duplicate key error')) {
       return jsonResponse(
         { success: false, message: 'Table number already exists in this section.' },
         409
@@ -141,15 +148,15 @@ export async function PUT(request: Request): Promise<Response> {
   }
 
   const body = await parseRequestBody(request);
-  const id = toPositiveInteger(body.id);
+  const idValue = String(body.id ?? '').trim();
   const tableNumber = String(body.table_number ?? '').trim();
   const capacity = toPositiveInteger(body.capacity);
-  const sectionId = toPositiveInteger(body.section_id);
+  const sectionIdValue = String(body.section_id ?? '').trim();
   const requestedLayoutRow = body.layout_row === undefined ? null : toNonNegativeInteger(body.layout_row);
   const requestedLayoutCol = body.layout_col === undefined ? null : toNonNegativeInteger(body.layout_col);
   const status = String(body.status ?? 'active').trim().toLowerCase();
 
-  if (!id) {
+  if (!idValue || !ObjectId.isValid(idValue)) {
     return jsonResponse({ success: false, message: 'A valid table id is required.' }, 400);
   }
 
@@ -161,7 +168,7 @@ export async function PUT(request: Request): Promise<Response> {
     return jsonResponse({ success: false, message: 'A valid table capacity is required.' }, 400);
   }
 
-  if (!sectionId || !hasSection(sectionId)) {
+  if (!sectionIdValue || !(await hasSection(sectionIdValue))) {
     return jsonResponse({ success: false, message: 'A valid section is required.' }, 400);
   }
 
@@ -177,9 +184,10 @@ export async function PUT(request: Request): Promise<Response> {
     return jsonResponse({ success: false, message: 'Status must be active or inactive.' }, 400);
   }
 
-  const existing = db
-    .prepare('SELECT id, layout_row, layout_col FROM tables WHERE id = ?')
-    .get(id) as { id: number; layout_row: number; layout_col: number } | undefined;
+  await ensureInitialized();
+  const tablesCollection = await getCollection('tables');
+  
+  const existing = await tablesCollection.findOne({ _id: new ObjectId(idValue) });
 
   if (!existing) {
     return jsonResponse({ success: false, message: 'Table not found.' }, 404);
@@ -189,30 +197,40 @@ export async function PUT(request: Request): Promise<Response> {
   const layoutCol = requestedLayoutCol ?? Number(existing.layout_col ?? 0);
 
   try {
-    const result = db
-      .prepare(
-        'UPDATE tables SET table_number = ?, capacity = ?, section_id = ?, layout_row = ?, layout_col = ?, status = ? WHERE id = ?'
-      )
-      .run(tableNumber, capacity, sectionId, layoutRow, layoutCol, status, id);
+    const result = await tablesCollection.updateOne(
+      { _id: new ObjectId(idValue) },
+      {
+        $set: {
+          table_number: tableNumber,
+          capacity,
+          section_id: new ObjectId(sectionIdValue),
+          layout_row: layoutRow,
+          layout_col: layoutCol,
+          status
+        }
+      }
+    );
 
-    if (result.changes === 0) {
+    if (result.matchedCount === 0) {
       return jsonResponse({ success: false, message: 'Table not found.' }, 404);
     }
 
-    const updated = db
-      .prepare(
-        `
-        SELECT t.id, t.table_number, t.capacity, t.section_id, t.layout_row, t.layout_col, t.status, t.created_at, s.name AS section_name
-        FROM tables t
-        INNER JOIN sections s ON s.id = t.section_id
-        WHERE t.id = ?
-      `
-      )
-      .get(id) as TableRecord;
+    const updated = await tablesCollection.findOne({ _id: new ObjectId(idValue) });
+    
+    const sectionsCollection = await getCollection('sections');
+    const section = await sectionsCollection.findOne({ _id: new ObjectId(sectionIdValue) });
 
-    return jsonResponse({ success: true, table: updated });
+    return jsonResponse({ 
+      success: true, 
+      table: {
+        ...updated,
+        id: updated._id.toString(),
+        section_id: updated.section_id ? updated.section_id.toString() : null,
+        section_name: section ? section.name : 'Unknown'
+      }
+    });
   } catch (error) {
-    if (error instanceof Error && error.message.includes('UNIQUE')) {
+    if (error instanceof Error && error.message.includes('duplicate key error')) {
       return jsonResponse(
         { success: false, message: 'Table number already exists in this section.' },
         409
@@ -229,15 +247,18 @@ export async function DELETE(request: Request): Promise<Response> {
   }
 
   const body = await parseRequestBody(request);
-  const id = toPositiveInteger(body.id);
+  const idValue = String(body.id ?? '').trim();
 
-  if (!id) {
+  if (!idValue || !ObjectId.isValid(idValue)) {
     return jsonResponse({ success: false, message: 'A valid table id is required.' }, 400);
   }
 
-  const result = db.prepare('DELETE FROM tables WHERE id = ?').run(id);
+  await ensureInitialized();
+  const tablesCollection = await getCollection('tables');
+  
+  const result = await tablesCollection.deleteOne({ _id: new ObjectId(idValue) });
 
-  if (result.changes === 0) {
+  if (result.deletedCount === 0) {
     return jsonResponse({ success: false, message: 'Table not found.' }, 404);
   }
 

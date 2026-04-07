@@ -1,20 +1,18 @@
-import { db } from '../../../lib/db.js';
-import { jsonResponse, parseRequestBody, requireAdminSession, toPositiveInteger } from '../../../lib/apiUtils';
+import { getCollection, ObjectId, ensureInitialized } from '../../../lib/db.js';
+import { jsonResponse, parseRequestBody, requireAdminSession } from '../../../lib/apiUtils';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-type SectionRecord = {
-  id: number;
-  name: string;
-  description: string | null;
-  created_at: string;
-};
-
-function getSections() {
-  return db
-    .prepare('SELECT id, name, description, created_at FROM sections ORDER BY created_at DESC, id DESC')
-    .all() as SectionRecord[];
+async function getSections() {
+  await ensureInitialized();
+  const sectionsCollection = await getCollection('sections');
+  const sections = await sectionsCollection.find().sort({ created_at: -1, _id: -1 }).toArray();
+  
+  return sections.map((s: any) => ({
+    ...s,
+    id: s._id.toString()
+  }));
 }
 
 export async function GET(request: Request): Promise<Response> {
@@ -22,7 +20,8 @@ export async function GET(request: Request): Promise<Response> {
     return jsonResponse({ success: false, message: 'Unauthorized.' }, 401);
   }
 
-  return jsonResponse({ success: true, sections: getSections() });
+  const sections = await getSections();
+  return jsonResponse({ success: true, sections });
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -39,17 +38,25 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   try {
-    const result = db
-      .prepare('INSERT INTO sections (name, description) VALUES (?, ?)')
-      .run(name, description || null);
+    await ensureInitialized();
+    const sectionsCollection = await getCollection('sections');
+    
+    const doc = {
+      name,
+      description: description || null,
+      created_at: new Date().toISOString()
+    };
+    
+    const result = await sectionsCollection.insertOne(doc);
 
-    const section = db
-      .prepare('SELECT id, name, description, created_at FROM sections WHERE id = ?')
-      .get(result.lastInsertRowid) as SectionRecord;
+    const section = await sectionsCollection.findOne({ _id: result.insertedId });
 
-    return jsonResponse({ success: true, section }, 201);
+    return jsonResponse({ 
+      success: true, 
+      section: { ...section, id: section._id.toString() } 
+    }, 201);
   } catch (error) {
-    if (error instanceof Error && error.message.includes('UNIQUE')) {
+    if (error instanceof Error && error.message.includes('duplicate key error')) {
       return jsonResponse({ success: false, message: 'Section name already exists.' }, 409);
     }
 
@@ -63,11 +70,11 @@ export async function PUT(request: Request): Promise<Response> {
   }
 
   const body = await parseRequestBody(request);
-  const id = toPositiveInteger(body.id);
+  const idValue = String(body.id ?? '').trim();
   const name = String(body.name ?? '').trim();
   const description = String(body.description ?? '').trim();
 
-  if (!id) {
+  if (!idValue || !ObjectId.isValid(idValue)) {
     return jsonResponse({ success: false, message: 'A valid section id is required.' }, 400);
   }
 
@@ -76,21 +83,26 @@ export async function PUT(request: Request): Promise<Response> {
   }
 
   try {
-    const result = db
-      .prepare('UPDATE sections SET name = ?, description = ? WHERE id = ?')
-      .run(name, description || null, id);
+    await ensureInitialized();
+    const sectionsCollection = await getCollection('sections');
+    
+    const result = await sectionsCollection.updateOne(
+      { _id: new ObjectId(idValue) },
+      { $set: { name, description: description || null } }
+    );
 
-    if (result.changes === 0) {
+    if (result.matchedCount === 0) {
       return jsonResponse({ success: false, message: 'Section not found.' }, 404);
     }
 
-    const updated = db
-      .prepare('SELECT id, name, description, created_at FROM sections WHERE id = ?')
-      .get(id) as SectionRecord;
+    const updated = await sectionsCollection.findOne({ _id: new ObjectId(idValue) });
 
-    return jsonResponse({ success: true, section: updated });
+    return jsonResponse({ 
+      success: true, 
+      section: { ...updated, id: updated._id.toString() } 
+    });
   } catch (error) {
-    if (error instanceof Error && error.message.includes('UNIQUE')) {
+    if (error instanceof Error && error.message.includes('duplicate key error')) {
       return jsonResponse({ success: false, message: 'Section name already exists.' }, 409);
     }
 
@@ -104,15 +116,18 @@ export async function DELETE(request: Request): Promise<Response> {
   }
 
   const body = await parseRequestBody(request);
-  const id = toPositiveInteger(body.id);
+  const idValue = String(body.id ?? '').trim();
 
-  if (!id) {
+  if (!idValue || !ObjectId.isValid(idValue)) {
     return jsonResponse({ success: false, message: 'A valid section id is required.' }, 400);
   }
 
-  const result = db.prepare('DELETE FROM sections WHERE id = ?').run(id);
+  await ensureInitialized();
+  const sectionsCollection = await getCollection('sections');
+  
+  const result = await sectionsCollection.deleteOne({ _id: new ObjectId(idValue) });
 
-  if (result.changes === 0) {
+  if (result.deletedCount === 0) {
     return jsonResponse({ success: false, message: 'Section not found.' }, 404);
   }
 
