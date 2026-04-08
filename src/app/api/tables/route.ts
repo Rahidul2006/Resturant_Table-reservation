@@ -1,5 +1,6 @@
 import { getCollection, ObjectId, ensureInitialized } from '../../../lib/db.js';
 import { jsonResponse, parseRequestBody, requireAdminSession, toPositiveInteger } from '../../../lib/apiUtils';
+import { emitUpdate } from '../../../lib/socketClient.js';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -117,9 +118,12 @@ export async function POST(request: Request): Promise<Response> {
 
     const result = await tablesCollection.insertOne(doc);
     const table = await tablesCollection.findOne({ _id: result.insertedId });
+    if (!table) throw new Error('Failed to retrieve inserted table');
     
     const sectionsCollection = await getCollection('sections');
     const section = await sectionsCollection.findOne({ _id: new ObjectId(sectionIdValue) });
+
+    emitUpdate('TABLES_UPDATED');
 
     return jsonResponse({ 
       success: true, 
@@ -216,9 +220,12 @@ export async function PUT(request: Request): Promise<Response> {
     }
 
     const updated = await tablesCollection.findOne({ _id: new ObjectId(idValue) });
+    if (!updated) throw new Error('Failed to retrieve updated table');
     
     const sectionsCollection = await getCollection('sections');
     const section = await sectionsCollection.findOne({ _id: new ObjectId(sectionIdValue) });
+
+    emitUpdate('TABLES_UPDATED');
 
     return jsonResponse({ 
       success: true, 
@@ -261,6 +268,8 @@ export async function DELETE(request: Request): Promise<Response> {
   if (result.deletedCount === 0) {
     return jsonResponse({ success: false, message: 'Table not found.' }, 404);
   }
+
+  emitUpdate('TABLES_UPDATED');
 
   return jsonResponse({ success: true, message: 'Table deleted successfully.' });
 }

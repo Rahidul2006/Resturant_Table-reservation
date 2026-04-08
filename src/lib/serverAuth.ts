@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation';
 import { getSessionCookieName, parseSessionToken } from './auth.js';
 
 type AdminSession = {
-  id: number;
+  id: string;
   email: string;
   exp: number;
 };

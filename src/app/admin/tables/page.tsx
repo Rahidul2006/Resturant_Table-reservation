@@ -192,7 +192,7 @@ export default async function AdminTablesPage() {
         event.preventDefault();
 
         const data = Object.fromEntries(new FormData(blockForm).entries());
-        const sectionId = Number(data.section_id);
+        const sectionId = String(data.section_id || '').trim();
         const rows = Number(data.rows);
         const cols = Number(data.cols);
         const startRow = Number(data.start_row);
@@ -204,7 +204,7 @@ export default async function AdminTablesPage() {
         const prefix = String(data.prefix || '').trim();
         const descending = String(data.descending || '') === 'on';
 
-        if (!Number.isInteger(sectionId) || sectionId <= 0) {
+        if (!sectionId) {
           window.alert('Please select a valid section for block generation.');
           return;
         }
@@ -301,6 +301,15 @@ export default async function AdminTablesPage() {
         }
       });
     }
+
+    try {
+      const socket = io();
+      socket.on('system_update', (data) => {
+        if (!editorForm || editorForm.classList.contains('hidden')) {
+           window.location.reload();
+        }
+      });
+    } catch(e) {}
   `;
 
   return (
@@ -558,6 +567,7 @@ export default async function AdminTablesPage() {
         </form>
       </section>
 
+      <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
       <script dangerouslySetInnerHTML={{ __html: inlineScript }} />
     </AdminShell>
   );

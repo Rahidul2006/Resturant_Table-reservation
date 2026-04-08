@@ -141,6 +141,14 @@ export default async function ReservePage() {
 
     function selectSeat(button) {
       if (button.dataset.available !== '1') {
+        if (!form) return;
+        const formData = new FormData(form);
+        const reservationDate = String(formData.get('reservation_date') || '').trim();
+        const reservationTime = String(formData.get('reservation_time') || '').trim();
+        
+        if (!reservationDate || !reservationTime) {
+          window.alert('Please select your Date and Time from the fields above first!');
+        }
         return;
       }
 
@@ -177,9 +185,9 @@ export default async function ReservePage() {
         const panelSectionId = panel.getAttribute('data-section-panel');
 
         if (!sectionValue || panelSectionId === sectionValue) {
-          panel.classList.remove('hidden');
+          panel.style.display = '';
         } else {
-          panel.classList.add('hidden');
+          panel.style.display = 'none';
         }
       });
 
@@ -379,7 +387,13 @@ export default async function ReservePage() {
                 color: "#f59e0b"
               }
             };
-            const rzp = new (window as any).Razorpay(options);
+            const RazorpayConstructor = window.Razorpay;
+
+            if (typeof RazorpayConstructor !== 'function') {
+              throw new Error('Razorpay SDK is unavailable. Please try again.');
+            }
+
+            const rzp = new RazorpayConstructor(options);
             rzp.on('payment.failed', function (response) {
               window.location.href = '/reserve?payment=failed&reservation_id=' + reservation.id + '&reason=' + encodeURIComponent(response.error.description);
             });
@@ -396,6 +410,20 @@ export default async function ReservePage() {
           submitButton.removeAttribute('disabled');
         }
       });
+    }
+
+    try {
+      const socket = io();
+      socket.on('system_update', (data) => {
+        if (form) {
+           const formData = new FormData(form);
+           if (formData.get('reservation_date') && formData.get('reservation_time')) {
+               refreshSeatAvailability();
+           }
+        }
+      });
+    } catch (e) {
+      console.warn('Realtime updates unavailable', e);
     }
   `;
 
@@ -571,6 +599,7 @@ export default async function ReservePage() {
         </aside>
       </div>
 
+      <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
       <script dangerouslySetInnerHTML={{ __html: inlineScript }} />
     </section>
   );

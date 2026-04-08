@@ -4,6 +4,7 @@ import {
   updateReservationStatus
 } from '../../../lib/reservationService.js';
 import { jsonResponse, parseRequestBody, requireAdminSession } from '../../../lib/apiUtils';
+import { emitUpdate } from '../../../lib/socketClient.js';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -33,6 +34,7 @@ export async function POST(request: Request): Promise<Response> {
 
   try {
     const reservation = await createReservation(body);
+    emitUpdate('RESERVATIONS_UPDATED');
 
     return jsonResponse(
       {
@@ -82,6 +84,8 @@ export async function PUT(request: Request): Promise<Response> {
     if (!reservation) {
       return jsonResponse({ success: false, message: 'Reservation not found.' }, 404);
     }
+    
+    emitUpdate('RESERVATIONS_UPDATED');
 
     return jsonResponse({ success: true, reservation });
   } catch (error) {

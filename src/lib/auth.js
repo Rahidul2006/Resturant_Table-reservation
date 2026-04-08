@@ -43,7 +43,7 @@ export function verifyPassword(password, storedHash) {
 
 export function createSessionToken(admin) {
   const payload = {
-    adminId: Number(admin.id),
+    adminId: String(admin.id),
     email: String(admin.email),
     exp: Math.floor(Date.now() / 1000) + SESSION_DURATION_SECONDS
   };
@@ -80,7 +80,7 @@ export function parseSessionToken(token) {
     return null;
   }
 
-  if (!payload || typeof payload.adminId !== 'number' || typeof payload.email !== 'string') {
+  if (!payload || typeof payload.adminId !== 'string' || typeof payload.email !== 'string') {
     return null;
   }
 
