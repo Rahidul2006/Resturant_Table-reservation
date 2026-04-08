@@ -34,8 +34,8 @@ function statusClass(status: ReservationStatus) {
 
 export default async function AdminReservationsPage() {
   const session = await requireAdminSession();
-  const todayReservations = (await listReservations('today')) as ReservationRow[];
-  const upcomingReservations = (await listReservations('upcoming')) as ReservationRow[];
+  const todayReservations = (await listReservations('today')) as unknown as ReservationRow[];
+  const upcomingReservations = (await listReservations('upcoming')) as unknown as ReservationRow[];
 
   const inlineScript = `
     async function parseApiJson(response, fallbackMessage) {
@@ -211,7 +211,13 @@ export default async function AdminReservationsPage() {
         </article>
       </section>
 
-      <script dangerouslySetInnerHTML={{ __html: inlineScript }} />
+      <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+      <script dangerouslySetInnerHTML={{ __html: inlineScript + `
+        try {
+          var socket = io();
+          socket.on('system_update', function() { window.location.reload(); });
+        } catch(e) {}
+      ` }} />
     </AdminShell>
   );
 }

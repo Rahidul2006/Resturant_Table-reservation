@@ -18,8 +18,8 @@ type ReservationRow = {
 export default async function AdminDashboardPage() {
   const session = await requireAdminSession();
   const stats = await getDashboardStats();
-  const todayReservations = (await listReservations('today')) as ReservationRow[];
-  const upcomingReservations = ((await listReservations('upcoming')) as ReservationRow[]).slice(0, 8);
+  const todayReservations = (await listReservations('today')) as unknown as ReservationRow[];
+  const upcomingReservations = ((await listReservations('upcoming')) as unknown as ReservationRow[]).slice(0, 8);
 
   return (
     <AdminShell title="Dashboard" email={session.email} pathname="/admin/dashboard">
@@ -124,6 +124,15 @@ export default async function AdminDashboardPage() {
             </a>
           </div>
         </article>
+        <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+        <script dangerouslySetInnerHTML={{ __html: `
+          try {
+             var socket = io();
+             socket.on('system_update', function() {
+                window.location.reload();
+             });
+          } catch(e) {}
+        ` }} />
       </section>
     </AdminShell>
   );

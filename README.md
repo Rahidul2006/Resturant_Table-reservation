@@ -1,107 +1,155 @@
-# Restaurant Table Reservation System (Next.js)
+# Restaurant Reservation Platform
 
-A full-stack reservation system built with Next.js App Router, SQLite, Tailwind CSS, and Paytm.
+A modern full-stack restaurant reservation app built with Next.js App Router, MongoDB, Razorpay checkout, and realtime UI updates.
 
-## Prerequisites
+## Highlights
 
-- Node.js `>=22.12.0`
-- npm
-
-## Features
-
-- Customer reservation form with automatic table assignment
-- Reservation conflict handling by configurable time window
-- Paytm security charge flow (order creation, checkout redirect, callback verification)
-- Admin authentication with signed HTTP-only cookie sessions
-- Admin dashboard with live stats
-- Section CRUD, table CRUD, QR generation, reservation status management
+- Live table-seat map with availability checks by date, time, section, and guest count
+- Smart reservation handling with conflict-window logic to prevent overlapping bookings
+- Razorpay security charge flow with server-side signature verification
+- Admin authentication using signed, HTTP-only session cookies
+- Admin modules for sections, tables, and reservation status management
+- Realtime refresh events using Socket.IO + custom Node server
 
 ## Tech Stack
 
-- Next.js (App Router)
-- SQLite via `better-sqlite3`
-- Tailwind CSS v4
-- Paytm Payment Gateway APIs
+- Next.js 15 (App Router)
+- React 19
+- TypeScript
+- Tailwind CSS 4
+- MongoDB + Mongoose
+- Socket.IO
+- Razorpay
+
+## Architecture Snapshot
+
+- `server.js` runs a custom Next.js server and attaches Socket.IO
+- `src/app` contains App Router pages and API routes
+- `src/lib` contains database access, auth, reservation logic, and websocket emitters
+- All business writes (sections/tables/reservations/payment verification) can trigger realtime update events
+
+## Quick Start
+
+### Prerequisites
+
+- Node.js `>=22.12.0`
+- npm
+- A MongoDB database URI
+- Razorpay test/live keys
+
+### 1) Install dependencies
+
+```bash
+npm install
+```
+
+### 2) Configure environment variables
+
+Copy env template:
+
+```bash
+cp .env.example .env
+```
+
+PowerShell alternative:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Then update `.env` with the keys listed below, especially `MONGODB_URI`, `RAZORPAY_KEY_ID`, and `RAZORPAY_KEY_SECRET`.
+
+### 3) Run in development
+
+```bash
+npm run dev
+```
+
+Open `http://localhost:3000`.
+
+### 4) Build and run production mode
+
+```bash
+npm run build
+npm start
+```
 
 ## Environment Variables
 
-Create a `.env` file in the project root.
+| Variable | Required | Description |
+| --- | --- | --- |
+| `MONGODB_URI` | Yes | MongoDB connection string |
+| `MONGODB_DB_NAME` | No | Database name (default: `restaurant_reservation`) |
+| `SESSION_SECRET` | Yes (recommended) | Secret used to sign admin session tokens |
+| `ADMIN_EMAIL` | No | Seed admin email if no admin exists |
+| `ADMIN_PASSWORD` | No | Seed admin password if no admin exists |
+| `RESERVATION_CONFLICT_WINDOW_MINUTES` | No | Reservation conflict window (default: `120`) |
+| `RAZORPAY_KEY_ID` | Yes | Razorpay public key used to initialize checkout |
+| `RAZORPAY_KEY_SECRET` | Yes | Razorpay secret used for order creation and signature verification |
+| `PORT` | No | Server port (default: `3000`) |
 
-You can copy values from `.env.example` and update secrets for your environment.
+Current template file: `.env.example`
 
-Required:
+## NPM Scripts
 
-- `PAYTM_MID`
-- `PAYTM_MERCHANT_KEY`
-- `PAYTM_WEBSITE`
-- `PAYTM_CALLBACK_URL`
-
-Optional:
-
-- `SESSION_SECRET`
-- `ADMIN_EMAIL`
-- `ADMIN_PASSWORD`
-- `RESERVATION_CONFLICT_WINDOW_MINUTES`
-
-## Local Development
-
-1. Install dependencies:
-	`npm install`
-
-2. Start the dev server on port `3000`:
-	`npm run dev`
-
-3. Open:
-	`http://localhost:3000`
-
-## Production Run
-
-1. Build the app:
-	`npm run build`
-
-2. Start the production server:
-	`npm start`
-
-## Scripts
-
-- `npm run dev` - start development server on port `3000`
-- `npm run build` - create production build
-- `npm start` - start production server from build output
+| Script | What it does |
+| --- | --- |
+| `npm run dev` | Starts custom Node server (`server.js`) in dev mode |
+| `npm run build` | Creates production build with Next.js |
+| `npm start` | Starts custom Node server in production mode |
 
 ## Main Routes
 
-- `/` - landing page
-- `/reserve` - customer reservation + payment
-- `/reserve/confirmation` - payment confirmation page
-- `/admin/login` - admin login
-- `/admin/dashboard` - admin dashboard
-- `/admin/sections` - section management
-- `/admin/tables` - table management
-- `/admin/reservations` - reservation management
+| Route | Purpose |
+| --- | --- |
+| `/` | Landing page |
+| `/reserve` | Customer reservation with live seat map and payment |
+| `/reserve/confirmation` | Reservation confirmation page |
+| `/admin/login` | Admin sign-in |
+| `/admin/dashboard` | Reservation + operational summary |
+| `/admin/sections` | Section CRUD |
+| `/admin/tables` | Table CRUD + layout coordinates |
+| `/admin/reservations` | Reservation list and status updates |
 
-## API Routes
+## API Overview
 
-- `/api/auth`
-- `/api/sections`
-- `/api/tables`
-- `/api/reservations`
-- `/api/payments/paytm/create-order`
-- `/api/payments/paytm/callback`
+| Endpoint | Methods | Notes |
+| --- | --- | --- |
+| `/api/auth` | `GET`, `POST` | Session check, login, and logout (`action: "logout"`) |
+| `/api/sections` | `GET`, `POST`, `PUT`, `DELETE` | Admin-only section management |
+| `/api/tables` | `GET`, `POST`, `PUT`, `DELETE` | Admin-only table management |
+| `/api/tables/availability` | `GET` | Public seat map availability by date/time/guests/section |
+| `/api/reservations` | `GET`, `POST`, `PUT` | Public create + admin listing/status updates |
+| `/api/payments/razorpay/create-order` | `POST` | Creates Razorpay order for a reservation |
+| `/api/payments/razorpay/verify` | `POST` | Verifies payment signature and confirms reservation |
+
+## Realtime Behavior
+
+- App emits `system_update` events over Socket.IO after relevant writes.
+- Admin pages and reserve seat map listen for updates and refresh accordingly.
+- This is powered by `server.js` + `src/lib/socketClient.js`.
 
 ## Troubleshooting
 
-### Styles or JS chunks not loading (404 under `/_next/static/...`)
+### 1) `Please define the MONGODB_URI environment variable inside .env`
 
-1. Stop all running Node/Next servers.
-2. Start only one server mode at a time:
-	- Dev: `npm run dev`
-	- Prod: `npm run build` then `npm start`
-3. Hard refresh the browser (`Ctrl+F5`) to clear stale chunk references.
+Add `MONGODB_URI` to `.env`, then restart the server.
 
-### Port 3000 is already in use
+### 2) Razorpay endpoints return credential errors
 
-If `npm run dev` fails because port `3000` is occupied, stop the existing process using that port, then run `npm run dev` again.
+Set both `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in `.env`.
 
-### `npm start` fails with "Could not find a production build"
+### 3) Static assets or JS chunks fail to load
 
-Run `npm run build` first, then run `npm start`.
+1. Stop all running app instances.
+2. Start one mode only (`npm run dev` or `npm run build` then `npm start`).
+3. Hard refresh browser (`Ctrl+F5`).
+
+### 4) `npm start` fails due to missing build
+
+Run `npm run build` first.
+
+## Notes
+
+- Payments currently use a fixed security charge amount in `create-order` route (`5000` paise = Rs. 50).
+- Seed admin defaults are controlled by `ADMIN_EMAIL` and `ADMIN_PASSWORD`.

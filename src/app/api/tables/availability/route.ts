@@ -79,22 +79,10 @@ export async function GET(request: Request): Promise<Response> {
     guests = parsedGuests;
   }
 
-  let sectionId: number | undefined;
+  let sectionId: string | undefined;
 
   if (sectionIdValue !== null && sectionIdValue !== '') {
-    const parsedSectionId = toPositiveIntegerOrNull(sectionIdValue);
-
-    if (!parsedSectionId) {
-      return jsonResponse(
-        {
-          success: false,
-          message: 'section_id must be a positive integer.'
-        },
-        400
-      );
-    }
-
-    sectionId = parsedSectionId;
+    sectionId = sectionIdValue.trim();
   }
 
   const sections = await getSeatMapAvailability({

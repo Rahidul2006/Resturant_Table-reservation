@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { getCollection, ObjectId, ensureInitialized } from '../../../../../lib/db.js';
 import { jsonResponse, parseRequestBody } from '../../../../../lib/apiUtils';
+import { emitUpdate } from '../../../../../lib/socketClient.js';
 
 export const runtime = 'nodejs';
 
@@ -43,6 +44,7 @@ export async function POST(request: Request): Promise<Response> {
       { _id: new ObjectId(reservation_id) },
       { $set: { status: 'confirmed' } }
     );
+    emitUpdate('RESERVATIONS_UPDATED');
   }
 
   return jsonResponse({ success: true });

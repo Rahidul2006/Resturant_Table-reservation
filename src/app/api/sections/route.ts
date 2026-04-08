@@ -1,13 +1,13 @@
-import { getCollection, ObjectId, ensureInitialized } from '../../../lib/db.js';
+import { Section, ObjectId, ensureInitialized } from '../../../lib/db.js';
 import { jsonResponse, parseRequestBody, requireAdminSession } from '../../../lib/apiUtils';
+import { emitUpdate } from '../../../lib/socketClient.js';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 async function getSections() {
   await ensureInitialized();
-  const sectionsCollection = await getCollection('sections');
-  const sections = await sectionsCollection.find().sort({ created_at: -1, _id: -1 }).toArray();
+  const sections = await Section.find().sort({ created_at: -1, _id: -1 }).lean();
   
   return sections.map((s: any) => ({
     ...s,
@@ -39,24 +39,21 @@ export async function POST(request: Request): Promise<Response> {
 
   try {
     await ensureInitialized();
-    const sectionsCollection = await getCollection('sections');
     
-    const doc = {
+    const section = await Section.create({
       name,
       description: description || null,
       created_at: new Date().toISOString()
-    };
-    
-    const result = await sectionsCollection.insertOne(doc);
+    });
 
-    const section = await sectionsCollection.findOne({ _id: result.insertedId });
+    emitUpdate('SECTIONS_UPDATED');
 
     return jsonResponse({ 
       success: true, 
-      section: { ...section, id: section._id.toString() } 
+      section: { ...section.toObject(), id: section._id.toString() } 
     }, 201);
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('duplicate key error')) {
+  } catch (error: any) {
+    if (error && (String(error.message).includes('duplicate key') || error.code === 11000)) {
       return jsonResponse({ success: false, message: 'Section name already exists.' }, 409);
     }
 
@@ -84,25 +81,25 @@ export async function PUT(request: Request): Promise<Response> {
 
   try {
     await ensureInitialized();
-    const sectionsCollection = await getCollection('sections');
     
-    const result = await sectionsCollection.updateOne(
-      { _id: new ObjectId(idValue) },
-      { $set: { name, description: description || null } }
+    const updated = await Section.findByIdAndUpdate(
+      idValue,
+      { name, description: description || null },
+      { new: true, lean: true }
     );
 
-    if (result.matchedCount === 0) {
+    if (!updated) {
       return jsonResponse({ success: false, message: 'Section not found.' }, 404);
     }
 
-    const updated = await sectionsCollection.findOne({ _id: new ObjectId(idValue) });
+    emitUpdate('SECTIONS_UPDATED');
 
     return jsonResponse({ 
       success: true, 
       section: { ...updated, id: updated._id.toString() } 
     });
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('duplicate key error')) {
+  } catch (error: any) {
+    if (error && (String(error.message).includes('duplicate key') || error.code === 11000)) {
       return jsonResponse({ success: false, message: 'Section name already exists.' }, 409);
     }
 
@@ -123,13 +120,13 @@ export async function DELETE(request: Request): Promise<Response> {
   }
 
   await ensureInitialized();
-  const sectionsCollection = await getCollection('sections');
-  
-  const result = await sectionsCollection.deleteOne({ _id: new ObjectId(idValue) });
+  const result = await Section.findByIdAndDelete(idValue);
 
-  if (result.deletedCount === 0) {
+  if (!result) {
     return jsonResponse({ success: false, message: 'Section not found.' }, 404);
   }
+
+  emitUpdate('SECTIONS_UPDATED');
 
   return jsonResponse({ success: true, message: 'Section deleted successfully.' });
 }

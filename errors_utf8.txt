@@ -1,1 +1,0 @@
-﻿src/app/api/payments/razorpay/create-order/route.ts(1,22): error TS2307: Cannot find module 'razorpay' or its corresponding type declarations.

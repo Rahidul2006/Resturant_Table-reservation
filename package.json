@@ -6,19 +6,22 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "dev": "next dev -p 3000",
+    "dev": "node server.js",
     "build": "next build",
-    "start": "next start"
+    "start": "NODE_ENV=production node server.js"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.2.2",
     "cookie": "^1.1.1",
     "mongodb": "^7.1.1",
+    "mongoose": "^9.4.1",
     "next": "^15.5.6",
     "qrcode": "^1.5.4",
     "razorpay": "^2.9.6",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
+    "socket.io": "^4.8.3",
+    "socket.io-client": "^4.8.3",
     "tailwindcss": "^4.2.2"
   },
   "devDependencies": {
